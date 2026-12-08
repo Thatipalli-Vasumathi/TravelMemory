@@ -1,0 +1,84 @@
+---
+- name: Configure private MongoDB server
+  hosts: database
+  become: true
+  vars_files: [group_vars/all.yml]
+  roles: []
+  tasks:
+    - name: Install prerequisites
+      apt:
+        name: [gnupg, curl, ca-certificates]
+        state: present
+        update_cache: true
+
+    - name: Add MongoDB 7.0 signing key
+      shell: |
+        curl -fsSL https://pgp.mongodb.com/server-7.0.asc | gpg --dearmor --yes -o /usr/share/keyrings/mongodb-server-7.0.gpg
+      args:
+        creates: /usr/share/keyrings/mongodb-server-7.0.gpg
+
+    - name: Add MongoDB 7.0 repository
+      apt_repository:
+        repo: "deb [ arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-7.0.gpg ] https://repo.mongodb.org/apt/ubuntu jammy/mongodb-org/7.0 multiverse"
+        filename: mongodb-org-7.0
+        state: present
+
+    - name: Install MongoDB
+      apt:
+        name: mongodb-org
+        state: present
+        update_cache: true
+
+    - name: Enable MongoDB service before initial user creation
+      systemd:
+        name: mongod
+        enabled: true
+        state: started
+
+    - name: Wait for local MongoDB
+      wait_for:
+        host: 127.0.0.1
+        port: 27017
+        delay: 3
+        timeout: 60
+
+    # MongoDB's localhost exception permits creation of the first user before auth is enabled.
+    - name: Create application database user before enabling authorization
+      shell: |
+        mongosh admin --quiet --eval 'db.createUser({user: "{{ mongo_app_user }}", pwd: "{{ mongo_app_password }}", roles: [{role: "readWrite", db: "{{ database_name }}"}]})'
+      register: mongo_user_create
+      failed_when: mongo_user_create.rc != 0 and 'already exists' not in (mongo_user_create.stderr | default(''))
+      changed_when: mongo_user_create.rc == 0
+      no_log: true
+
+    - name: Configure MongoDB bind address and authorization
+      copy:
+        dest: /etc/mongod.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          storage:
+            dbPath: /var/lib/mongodb
+          systemLog:
+            destination: file
+            logAppend: true
+            path: /var/log/mongodb/mongod.log
+          net:
+            port: 27017
+            bindIp: 127.0.0.1,{{ mongo_bind_ip }}
+          security:
+            authorization: enabled
+      notify: restart mongod
+
+    - name: Ensure MongoDB is enabled and running
+      systemd:
+        name: mongod
+        enabled: true
+        state: started
+
+  handlers:
+    - name: restart mongod
+      systemd:
+        name: mongod
+        state: restarted

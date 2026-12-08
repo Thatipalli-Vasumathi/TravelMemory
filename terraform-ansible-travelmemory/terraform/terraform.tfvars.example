@@ -1,0 +1,5 @@
+aws_region = "ap-south-1"
+project_name = "travelmemory"
+key_name = "YOUR_EXISTING_EC2_KEY_PAIR_NAME"
+admin_cidr = "YOUR_PUBLIC_IPV4/32"
+instance_type = "t3.micro"

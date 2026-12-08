@@ -1,0 +1,143 @@
+---
+- name: Deploy TravelMemory on the public web EC2
+  hosts: web
+  become: true
+  vars_files: [group_vars/all.yml]
+  vars:
+    db_host: "{{ hostvars['db'].ansible_host }}"
+  tasks:
+    - name: Install system packages
+      apt:
+        name: [git, curl, nginx, build-essential, python3]
+        state: present
+        update_cache: true
+
+    - name: Install Node.js 20 LTS
+      shell: |
+        curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+        apt-get install -y nodejs
+      args:
+        creates: /usr/bin/node
+
+    - name: Install PM2
+      npm:
+        name: pm2
+        global: true
+        state: present
+
+    - name: Clone application repository
+      git:
+        repo: "{{ app_repo }}"
+        dest: "{{ app_dir }}"
+        version: main
+        update: true
+        force: false
+
+    - name: Install backend dependencies
+      npm:
+        path: "{{ app_dir }}/backend"
+        production: true
+        state: present
+
+    - name: Create backend environment file
+      copy:
+        dest: "{{ app_dir }}/backend/.env"
+        owner: ubuntu
+        group: ubuntu
+        mode: "0600"
+        content: |
+          PORT={{ backend_port }}
+          MONGO_URI=mongodb://{{ mongo_app_user }}:{{ mongo_app_password | urlencode }}@{{ db_host }}:27017/{{ database_name }}?authSource=admin
+          CORS_ORIGIN=http://{{ ansible_host }}
+          NODE_ENV=production
+          TRUST_PROXY=1
+      no_log: true
+
+    - name: Install frontend dependencies
+      npm:
+        path: "{{ app_dir }}/frontend"
+        state: present
+
+    - name: Build React frontend
+      command: npm run build
+      args:
+        chdir: "{{ app_dir }}/frontend"
+      environment:
+        REACT_APP_BACKEND_URL: "/api"
+
+    - name: Create backend PM2 service
+      become_user: ubuntu
+      shell: |
+        pm2 describe travelmemory-backend >/dev/null 2>&1 && pm2 restart travelmemory-backend || pm2 start {{ app_dir }}/backend/index.js --name travelmemory-backend
+        pm2 save
+      args:
+        executable: /bin/bash
+
+    - name: Configure PM2 startup
+      shell: |
+        env PATH=$PATH:/usr/bin pm2 startup systemd -u ubuntu --hp /home/ubuntu
+      args:
+        creates: /etc/systemd/system/pm2-ubuntu.service
+
+    - name: Configure Nginx for React and API reverse proxy
+      copy:
+        dest: /etc/nginx/sites-available/travelmemory
+        mode: "0644"
+        content: |
+          server {
+              listen 80 default_server;
+              server_name _;
+              root {{ app_dir }}/frontend/build;
+              index index.html;
+
+              location / {
+                  try_files $uri $uri/ /index.html;
+              }
+
+              location /api/ {
+                  proxy_pass http://127.0.0.1:{{ backend_port }}/;
+                  proxy_http_version 1.1;
+                  proxy_set_header Host $host;
+                  proxy_set_header X-Real-IP $remote_addr;
+                  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+                  proxy_set_header X-Forwarded-Proto $scheme;
+              }
+          }
+      notify: reload nginx
+
+    - name: Enable Nginx site
+      file:
+        src: /etc/nginx/sites-available/travelmemory
+        dest: /etc/nginx/sites-enabled/travelmemory
+        state: link
+        force: true
+
+    - name: Remove default Nginx site
+      file:
+        path: /etc/nginx/sites-enabled/default
+        state: absent
+      notify: reload nginx
+
+    - name: Enable and start Nginx
+      systemd:
+        name: nginx
+        enabled: true
+        state: started
+
+    - name: Check backend health endpoint
+      uri:
+        url: http://127.0.0.1:{{ backend_port }}/health
+        status_code: [200, 503]
+      register: health_result
+      retries: 8
+      delay: 5
+      until: health_result.status == 200
+
+  handlers:
+    - name: reload nginx
+      command: nginx -t
+      notify: restart nginx
+    - name: restart nginx
+      systemd:
+        name: nginx
+        state: restarted

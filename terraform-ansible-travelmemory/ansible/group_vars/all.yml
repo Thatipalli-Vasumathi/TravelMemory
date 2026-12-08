@@ -1,0 +1,8 @@
+app_repo: "https://github.com/UnpredictablePrashant/TravelMemory.git"
+app_dir: "/opt/TravelMemory"
+backend_port: 3001
+database_name: "travelmemory"
+mongo_bind_ip: "0.0.0.0"
+# Override these securely with Ansible Vault or --extra-vars; never commit real credentials.
+mongo_app_user: "travelmemory_app"
+mongo_app_password: "CHANGE_ME_USE_ANSIBLE_VAULT"
